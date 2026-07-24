@@ -1,3 +1,5 @@
+## When you load a single text file using LangChain's TextLoader, it generates exactly one Document object
+
 from langchain_community.document_loaders import TextLoader
 from langchain.chat_models import init_chat_model
 from langchain_core.prompts import ChatPromptTemplate

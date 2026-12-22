@@ -1,17 +1,22 @@
+
 from langchain.chat_models import init_chat_model
 from dotenv import load_dotenv
 from langchain_core.prompts import ChatPromptTemplate
-from langchain_core.runnables import RunnableBranch, RunnableSequence, RunnableLambda
+from langchain_core.runnables import RunnableBranch, RunnableLambda, RunnableSequence
 from langchain_core.output_parsers import StrOutputParser, PydanticOutputParser
-from pydantic import BaseModel, Field, EmailStr
-from typing import Literal, Annotated, Optional
+from pydantic import BaseModel, EmailStr, Field
+from typing import Literal, Optional
+import re
+
 
 load_dotenv()
 
 model = init_chat_model(
-    "openai/gpt-oss-20b", model_provider="groq", temperature=0.3, max_tokens=1000
+    model="google_genai:gemini-3.5-flash-lite"
 )
 
+
+# 1. Input email
 email = """
 Subject: Refund Request – Boat Airdopes 141 (Order #BT4487213)
 
@@ -30,73 +35,165 @@ priya.menon@gmail.com
 """
 
 
+# 2. Pydantic schemas
 class Query(BaseModel):
-    product_id: Annotated[Optional[str], Field(description="Product ID mentioned in the email, if any")]
-    product_name: Annotated[Optional[str], Field(description="Name of the product the complaint/query is about")]
-    issue_description: Annotated[str, Field(description="Detailed description of the issue or query raised by the sender")]
-    order_id: Annotated[Optional[str], Field(description="Order/reference number mentioned in the email, if any")]
+    product_id: Optional[str] = Field(default=None, description="Id of the product")
+    product_name: Optional[str] = Field(default=None, description="Name of the product")
+    issue_description: str = Field(description="Short summary of the issue")
+    order_id: Optional[str] = Field(default=None, description="Order id for the product")
 
 
 class EmailClassification(BaseModel):
-    email_type: Annotated[
-        Literal['complaint_email', 'refund_request_email', 'general_query_email'],
-        Field(description="Analyze the email and classify it as complaint, refund or general email")
+    email_type: Literal[
+        "complaint_email",
+        "refund_request_email",
+        "general_query_email"
     ]
-    email_subject: Annotated[str, Field(description='Query mentioned in the email')]
-    email_sender: Annotated[str, Field(description='Name of the person who sent the email')]
-    email_address: Annotated[EmailStr, Field(description='email address of the person who sent the email')]
-    query: Annotated[Query, Field(description="Structured details of the product/order and issue extracted from the email")]
+    email_subject: str
+    email_sender: str
+    email_address: EmailStr
+    query: Query
 
 
-emailType_parser = PydanticOutputParser(pydantic_object=EmailClassification)
+# 3. Classification chain
+parser = PydanticOutputParser(pydantic_object=EmailClassification)
 
 email_analysis_template = ChatPromptTemplate([
-    ('system', "You are a customer support assistant'kriti' for company Boat"),
-    ('human', 'Analyze the email {email} and classify it on the basis of its tone and sentiment. Consider the following\n{format_instructions}')
+    ("system", "You are a customer support assistant Kriti for Boat."),
+    ("human", """
+    Analyze the email below and extract the required information.
+
+    Email:
+    {email}
+
+    {format_instructions}
+    """)
 ])
 
-email_data_chain = RunnableSequence(email_analysis_template, model, emailType_parser)
+email_data_chain = email_analysis_template | model | parser
 
+
+# 4. Email generation templates
+formatting_rules = """
+Write a short, professional, email-ready response.
+
+Formatting rules:
+- Use plain text only.
+- Do not use Markdown formatting.
+- Do not use asterisks, hashtags, backticks or decorative symbols.
+- Maintain proper paragraph spacing.
+- Include an appropriate subject, greeting and sign-off.
+- Do not invent refund timelines or claim that a refund has been initiated unless confirmed by the backend.
+"""
 
 complaint_template = ChatPromptTemplate([
-    ("system", "You are a customer support assistant('kriti') for Boat. Write a short, professional email acknowledging the customer's complaint, confirming it has been received, and assuring them it will be resolved soon."),
-    ("human", "Sender: {email_sender}\nEmail: {email_address}\nSubject: {email_subject}\nProduct ID: {product_id}\nIssue: {issue_description}\n\nWrite the complaint acknowledgment email.")
+    ("system", f"""
+    You are Kriti, a customer support assistant for Boat.
+    Acknowledge the customer's complaint professionally.
+    Confirm that the complaint has been received.
+    {formatting_rules}
+    """),
+    ("human", """
+    Sender: {email_sender}
+    Email: {email_address}
+    Subject: {email_subject}
+    Product ID: {product_id}
+    Issue: {issue_description}
+
+    Write the complaint acknowledgment email.
+    """)
 ])
 
 refund_template = ChatPromptTemplate([
-    ("system", "You are a customer support assistant('kriti') for Boat. Write a short, professional email acknowledging the customer's refund request, confirming it is being processed, and mentioning the expected timeline for resolution."),
-    ("human", "Sender: {email_sender}\nEmail: {email_address}\nSubject: {email_subject}\nProduct ID: {product_id}\nOrder ID: {order_id}\nIssue: {issue_description}\n\nWrite the refund acknowledgment email.")
+    ("system", f"""
+    You are Kriti, a customer support assistant for Boat.
+    Acknowledge the customer's refund request professionally.
+    Do not claim that the refund is being processed or provide a
+    specific refund timeline unless confirmed by the backend.
+    {formatting_rules}
+    """),
+    ("human", """
+    Sender: {email_sender}
+    Email: {email_address}
+    Subject: {email_subject}
+    Product ID: {product_id}
+    Order ID: {order_id}
+    Issue: {issue_description}
+
+    Write the refund acknowledgment email.
+    """)
 ])
 
 general_query_template = ChatPromptTemplate([
-    ("system", "You are a customer support assistant('kriti') for Boat. Write a short, polite email answering the customer's general query and directing them to further help if needed."),
-    ("human", "Sender: {email_sender}\nEmail: {email_address}\nSubject: {email_subject}\nQuery: {issue_description}\n\nWrite the reply email.")
+    ("system", f"""
+    You are Kriti, a customer support assistant for Boat.
+    Write a short, polite email answering the customer's general query.
+    {formatting_rules}
+    """),
+    ("human", """
+    Sender: {email_sender}
+    Email: {email_address}
+    Subject: {email_subject}
+    Query: {issue_description}
+
+    Write the reply email.
+    """)
 ])
 
 
-def flatten_classification(classification: EmailClassification) -> dict:
+# 5. Flatten classification data
+def flatten_classification(data: EmailClassification):
     return {
-        "email_type": classification.email_type,
-        "email_sender": classification.email_sender,
-        "email_address": classification.email_address,
-        "email_subject": classification.email_subject,
-        "product_id": classification.query.product_id,
-        "order_id": classification.query.order_id,
-        "issue_description": classification.query.issue_description,
+        **data.model_dump(),
+        **data.query.model_dump()
     }
 
 
+# 6. Post-processing function
+def clean_email(text: str):
+
+    # Remove Markdown bold and italic symbols
+    text = re.sub(r"\*+", "", text)
+
+    # Remove Markdown heading symbols
+    text = re.sub(r"^#+\s*", "", text, flags=re.MULTILINE)
+
+    # Remove Markdown code formatting
+    text = text.replace("`", "")
+
+    # Remove leading/trailing whitespace
+    text = text.strip()
+
+    return text
+
+
+# 7. Branching chain
 branching_chain = RunnableBranch(
-    (lambda x: x['email_type'] == 'complaint_email', RunnableSequence(complaint_template, model, StrOutputParser())),
-    (lambda x: x['email_type'] == 'refund_request_email', RunnableSequence(refund_template, model, StrOutputParser())),
-    RunnableSequence(general_query_template, model, StrOutputParser()),
+    (
+        lambda x: x["email_type"] == "complaint_email",
+        complaint_template | model | StrOutputParser()
+    ),
+    (
+        lambda x: x["email_type"] == "refund_request_email",
+        refund_template | model | StrOutputParser()
+    ),
+    general_query_template | model | StrOutputParser()
 )
 
-final_chain = RunnableSequence(email_data_chain, RunnableLambda(flatten_classification), branching_chain)
 
-response = final_chain.invoke({
+# 8. Final chain
+final_response_chain = (
+    email_data_chain
+    | RunnableLambda(flatten_classification)
+    | branching_chain
+    | RunnableLambda(clean_email)
+)
+
+
+# 9. Execute
+response = final_response_chain.invoke({
     "email": email,
-    "format_instructions": emailType_parser.get_format_instructions(),
+    "format_instructions": parser.get_format_instructions()
 })
 
 print(response)

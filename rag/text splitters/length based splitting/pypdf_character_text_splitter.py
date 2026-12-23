@@ -1,6 +1,6 @@
 from langchain_text_splitters import CharacterTextSplitter
 from langchain_community.document_loaders import PyPDFLoader
-
+#chunk_size = 1000 and chunk_overlap = 200
 loader = PyPDFLoader(
     file_path="machine_learning_overview.pdf"
 )

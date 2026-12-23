@@ -1,5 +1,11 @@
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 
+
+"""
+chunksize   overlap
+1,000	150 – 200
+
+"""
 text = """
 Space exploration has led to incredible scientific discoveries. From landing on the Moon to
 exploring Mars, humanity continues to push the boundaries of what's possible beyond our
